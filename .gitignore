@@ -1,0 +1,22 @@
+# secrets: DB password, Gmail app password
+server.properties
+*.env
+.env
+
+# build output
+target/
+build/
+dist/
+nbproject/private/
+
+# reports generated during testing
+*.pdf
+*.xlsx
+*.csv
+!docs/**
+
+# OS / IDE
+Thumbs.db
+.DS_Store
+.idea/
+*.iml

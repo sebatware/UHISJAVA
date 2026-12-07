@@ -2,8 +2,9 @@
 
 **Course brief:** distributed Java application with Java RMI, Swing (JFrame), MVC + DAO, Hibernate. 40 marks.
 **Due:** Saturday 19 Dec 2026. Because of the Sabbath, **finish by Friday 18 Dec, 17:30**; Saturday evening is buffer only.
-**Git:** none. This project is **never pushed** and lives outside the PL/SQL repo, in `C:\uhis\UHISJAVA`.
-**Not the PL/SQL project.** No dataset import, no forecasting, no budget allocation. Here, people register households **by hand** through the app.
+**Git:** own repo, https://github.com/sebatware/UHISJAVA (`C:\uhis\UHISJAVA`). Java only; nothing from the PL/SQL project goes here, and no Java goes into the PL/SQL repo. `server.properties` (passwords) is git-ignored.
+**How it differs from the PL/SQL project:** PL/SQL imports the EICV survey and works at **district** level (forecasting, policy budgets). UHISJAVA works on **individual households registered by hand**, and its budget module estimates one household's needs and simulates one programme's budget.
+**How we work:** you write most of the code; I explain the design, review, debug, and write the parts we agree on.
 
 ---
 
@@ -13,10 +14,12 @@ Local government staff record households, their members and living conditions on
 
 | Role | Can do | Cannot do |
 | --- | --- | --- |
-| **ADMIN** | Manage users, roles, locations, programmes; view everything; audit log | — |
-| **REGISTRATION_OFFICER** | Register/update households, members, assessments **in own sector only**; search/view | Approve assessments, manage users |
-| **SUPERVISOR** | Approve / reject / return assessments; statistics; reports | Manage users |
-| **ANALYST** | View **approved** data; reports and exports | Create, edit or delete anything |
+| **ADMIN** | Manage users, roles, locations, programmes; **configure budget parameters**; approve allocations; view everything; audit log | — |
+| **REGISTRATION_OFFICER** | Register/update households, members, assessments, **income and monthly expenses**, **in own sector only**; search/view | Approve assessments, manage users, run simulations |
+| **SUPERVISOR** | Approve / reject / return assessments; **review budget estimates; approve allocations**; statistics; reports | Manage users, change parameters |
+| **ANALYST** | View **approved** data; **run allocation simulations**; reports and exports | Edit household data; approve anything |
+
+Allocation approval is a **separate permission** (`APPROVE_ALLOCATION`), held by SUPERVISOR and ADMIN, and nobody may approve a simulation they created.
 
 **Security rule:** hiding buttons in Swing is only cosmetic. **Every remote method checks the session's role and active status on the server.**
 
@@ -79,12 +82,17 @@ Database name (PostgreSQL needs quotes because it starts with a digit):
 | 2 | `Role` | id, name |
 | 3 | `AppUser` | id, username, passwordHash, fullName, email, phone, active, assignedSector → Location |
 | 4 | `Household` | id, householdCode, village → Location, address, status (DRAFT/SUBMITTED/APPROVED/REJECTED/RETURNED), registeredBy, registeredAt |
-| 5 | `HouseholdMember` | id, household, fullName, nationalId, gender, dateOfBirth, relationship (HEAD/SPOUSE/CHILD/…), education, employment, phone |
-| 6 | `HouseholdAssessment` | id, household (unique), monthlyIncome, housingType, roofMaterial, waterSource, electricity, landSizeHa, assessedBy, status, supervisorComment, reviewedBy, reviewedAt |
+| 5 | `HouseholdMember` | id, household, fullName, nationalId, gender, dateOfBirth, relationship (HEAD/SPOUSE/CHILD/…), education, inSchool, employment (FORMAL/INFORMAL/NONE), hasDisability, phone |
+| 6 | `HouseholdAssessment` | id, household (unique), monthlyIncome, housingCondition (GOOD/MODERATE/POOR), roofMaterial, waterSource, electricity, foodSecurity (SECURE/MODERATE/SEVERE), landSizeHa, assessedBy, status, supervisorComment, reviewedBy, reviewedAt |
 | 7 | `GovernmentProgram` | id, code, name, description, active |
 | 8 | `HouseholdProgram` | id, household, program, eligibilityPeriod (e.g. 2026/27), enrolledOn, status, verifiedBy |
 | 9 | `AuditLog` | id, username, action, entityName, entityId, details, timestamp |
 | 10 | `OtpNotification` | id, user, otpHash, channel (EMAIL), createdAt, expiresAt, attempts, used, deliveryStatus |
+| 11 | `HouseholdExpense` | id, household, month (YYYY-MM), category (FOOD/EDUCATION/HEALTH/HOUSING/OTHER), amount, recordedBy |
+| 12 | `BudgetParameter` | id, version, foodPerPerson, educationPerChild, healthPerPerson, housingPerHousehold, elderlyExtra, disabilityExtra, active, createdBy, createdAt |
+| 13 | `BudgetPrediction` | id, household, parameter → BudgetParameter, inputs used (members, children in school, elderly, disabled, income), estimatedNeeds, supportGap, calculatedAt, calculatedBy |
+| 14 | `AllocationSimulation` | id, program → GovernmentProgram, availableBudget, totalAllocated, remaining, status (DRAFT/APPROVED/CANCELLED), createdBy, approvedBy, approvedAt |
+| 15 | `BudgetAllocation` | id, simulation, prediction (unique within a simulation), recommendedAmount, fullyCovered |
 
 `AppUser` is used instead of `User` because `user` is a reserved word in PostgreSQL.
 
@@ -96,8 +104,54 @@ Database name (PostgreSQL needs quotes because it starts with a digit):
 | One-to-many | Household → HouseholdMember; Location → Household; Location → Location (parent/children) | `@OneToMany(mappedBy=…)` + `@ManyToOne` |
 | Many-to-many | AppUser ↔ Role | `@ManyToMany @JoinTable(name="user_role")` |
 | Many-to-many with data | Household ↔ GovernmentProgram | through the `HouseholdProgram` entity (two `@ManyToOne`) |
+| One-to-many (budget) | Household → HouseholdExpense; Household → BudgetPrediction; BudgetParameter → BudgetPrediction; AllocationSimulation → BudgetAllocation | `@OneToMany(mappedBy=…)` + `@ManyToOne` |
+
+**Why `BudgetParameter` has versions:** when an admin changes an allowance, old estimates must still be reproducible. Each prediction points to the parameter version it used and stores its own input values, so changing the rates never silently changes a past result. Only one version is `active` at a time.
+
+**Why a separate `AllocationSimulation`:** the same household estimate can appear in several "what if the budget were 5 M / 8 M?" simulations. The simulation is the header; `BudgetAllocation` rows are its lines (like an invoice and its items).
 
 **Locations:** one table, four levels. Seed **one district** with 2–3 sectors and their real cells and villages. You collect the real names (from MINALOC/NISR lists); don't invent them. Officers get a sector; they may only register households in villages under that sector.
+
+---
+
+## 3b. Budget Intelligence module (household needs, support gap, allocation)
+
+**What it estimates:** both. (1) The household's **estimated monthly living needs**, and (2) its **support gap** = needs − income (never below 0). The result is labelled *"Indicative estimate — not an approved benefit"* everywhere it's shown.
+
+**Inputs** come from data already entered: members (count, age from date of birth, `inSchool`, `hasDisability`), the assessment (`monthlyIncome`, housing, food security) and the active `BudgetParameter`.
+
+**Formula (deterministic, transparent):**
+```
+needs = members        × foodPerPerson
+      + childrenInSchool × educationPerChild
+      + members        × healthPerPerson
+      + housingPerHousehold
+      + elderly (60+)  × elderlyExtra
+      + disabled       × disabilityExtra
+gap   = max(0, needs − monthlyIncome)
+```
+Example with demo rates (25,000 / 15,000 / 5,000 / 30,000): 5 members, 2 in school, income 120,000 → needs 200,000, gap **80,000 RWF**. These rates are **demonstration assumptions, not official Rwandan rates**, and the admin can change them.
+
+**Using real expenses:** when `HouseholdExpense` rows exist for a month, the screen shows *estimated vs actual* side by side, so the parameters can be checked and adjusted. This is a comparison only; it doesn't change the formula.
+
+**Allocation simulator** (ANALYST runs it, SUPERVISOR/ADMIN approves):
+1. Choose a programme and an available budget, e.g. 5,000,000 RWF.
+2. Eligible households = APPROVED assessment, gap > 0, using each one's latest prediction.
+3. If total gaps ≤ budget: everyone gets their full gap.
+   Otherwise **proportional**: `allocation = budget × gap / totalGaps`, rounded **down** to the nearest 100 RWF.
+4. Show: each household's needs, gap, recommended amount, *fully covered* yes/no, the total, and the remaining budget (including rounding leftovers).
+5. Saved as DRAFT. Approval changes the status only; it **never pays anything automatically**.
+
+Why proportional: it's easy to explain in the viva, treats everyone by the same rule, and can never exceed the budget. A possible extension is priority-first (largest gap or disability first); mention it as future work.
+
+**Service (server):** `HouseholdBudgetService`
+- `BudgetPredictionDTO calculateEstimate(token, householdId)` — checks permission, loads data via DAOs, applies the formula, saves a `BudgetPrediction`, returns the DTO.
+- `SimulationDTO simulateAllocation(token, programId, availableBudget)`
+- `void approveSimulation(token, simulationId)`
+- `BudgetParameterDTO activateParameters(token, newValues)` — creates a new version, deactivates the old one.
+- `List<EstimateVsActualDTO> compareWithExpenses(token, householdId)`
+
+All calculations run on the **server**. Swing only sends the request through RMI and shows the result.
 
 ---
 
@@ -127,6 +181,8 @@ Database name (PostgreSQL needs quotes because it starts with a digit):
 | B4 | Only a SUPERVISOR can approve/reject/return an assessment, and not one they entered themselves | `UnauthorizedAccessException` |
 | B5 | A household cannot be enrolled twice in the same programme for the same eligibility period, and only if its assessment is APPROVED | `DuplicateEnrolmentException` |
 | B6 | Only APPROVED assessments appear in official reports; an approved assessment can't be edited | `InvalidAssessmentException` |
+| B7 | A budget estimate needs an APPROVED assessment and an active parameter version | `InvalidAssessmentException` |
+| B8 | A simulation can't allocate more than the available budget, and a simulation can't be approved by the user who created it | `BudgetRuleException` |
 
 **Technical rules:**
 
@@ -137,7 +193,7 @@ Database name (PostgreSQL needs quotes because it starts with a digit):
 | T3 | National ID: 16 digits; date of birth valid and not in the future | client + server |
 | T4 | Password ≥ 8 chars with a letter, a digit and a symbol | server (when an admin creates a user) |
 | T5 | OTP: 6 digits, unused, unexpired, < 3 attempts | server |
-| T6 | Referenced IDs exist (location, household, programme); numbers ≥ 0 (income, land size) | server + database constraints |
+| T6 | Referenced IDs exist (location, household, programme); numbers ≥ 0 (income, land size, expenses, budget, parameter amounts) | server + database constraints |
 
 The client checks are only for convenience; **the server always checks again**. Every violation is shown with `JOptionPane`.
 
@@ -145,7 +201,7 @@ The client checks are only for convenience; **the server always checks again**. 
 
 ## 6. Custom exceptions (in UHISCommon, so the client knows them)
 
-`UhisException` (base, checked) → `UnauthorizedAccessException`, `UserNotActiveException`, `InvalidCredentialsException`, `InvalidOtpException`, `HouseholdAlreadyExistsException`, `InvalidHouseholdException`, `InvalidAssessmentException`, `DuplicateEnrolmentException`, `ValidationException` (carries a list of field errors).
+`UhisException` (base, checked) → `UnauthorizedAccessException`, `UserNotActiveException`, `InvalidCredentialsException`, `InvalidOtpException`, `HouseholdAlreadyExistsException`, `InvalidHouseholdException`, `InvalidAssessmentException`, `DuplicateEnrolmentException`, `BudgetRuleException`, `ValidationException` (carries a list of field errors).
 
 Remote methods declare `throws RemoteException, UhisException`. The server **catches database errors** (e.g. `ConstraintViolationException`), logs them, and throws a friendly `UhisException`. The client never sees an SQL error or stack trace.
 
@@ -160,6 +216,8 @@ Remote methods declare `throws RemoteException, UhisException`. The server **cat
 | Members by age group and gender | ✓ | ✓ | |
 | Assessments: pending / approved / rejected | ✓ | ✓ | ✓ |
 | Programme participation by location | ✓ | ✓ | |
+| Household budget estimate (needs, gap, inputs, parameter version) | ✓ | | ✓ |
+| Allocation simulation (per household, total, remaining, not fully covered) | ✓ | ✓ | ✓ |
 
 The **server** builds the report data (DTO lists). The **client** renders it: PDF with OpenPDF, Excel with Apache POI, printing with `JTable.print()`. The data comes from the server, so the client still has no database access.
 
@@ -178,6 +236,7 @@ The **server** builds the report data (DTO lists). The **client** renders it: PD
 | `org.apache.poi:poi-ooxml` | Excel export | client |
 | `com.formdev:flatlaf` | modern Swing look (the brief marks UI/UX) | client |
 | `com.toedter:jcalendar` | date picker for dates of birth | client |
+| `org.junit.jupiter:junit-jupiter` (5.x, test scope) | unit tests for the budget formula and allocation | server |
 
 ---
 
@@ -198,7 +257,8 @@ The **server** builds the report data (DTO lists). The **client** renders it: PD
 | Client app named correctly | 1 | `UHISClient28321` |
 | Server app named correctly | 1 | `UHISServer28321` |
 | RMI registry on 5000–5500, remote methods | 1 | `MainServer` on port 5050 |
-| Persistence, DAO, relationships | 10 | 10 entities, all 3 relationship types, GenericDao, CRUD |
+| Persistence, DAO, relationships | 10 | 15 entities, all 3 relationship types, GenericDao, CRUD |
+| (real-world value, viva) | — | Budget Intelligence module: needs estimate, support gap, allocation simulator |
 | Swing GUI + RMI | 8 | JFrames, JTable lists, JOptionPane, create/update/delete/search/view |
 | Validation | 2 | B1–B6, T1–T6 |
 | Reporting / export | 4 | PDF + Excel/CSV + print |
@@ -219,27 +279,34 @@ The **server** builds the report data (DTO lists). The **client** renders it: PD
 | J3 | Remote interfaces + DTOs + implementations; `MainServer` on 5050; SessionManager + permission checks | Client stub can call `ping()` and get an `UnauthorizedAccessException` without a token |
 | J4 | Login → OTP via ActiveMQ → email → verify → session; logout | Code arrives by email; 3 wrong codes block; expired code refused |
 | J5 | Swing: Login, OTP, Main (role-based menu), Households, Members, Assessment, Verification, Programmes, Users, Locations, Audit | Full CRUD + search through JTable; all messages via JOptionPane |
+| J5b | Budget module: `HouseholdBudgetService` (+ unit tests of the formula and the proportional split), Parameters screen, Estimate screen, Expenses screen, Simulator screen | Example household gives 80,000; a 5 M simulation never exceeds 5 M; creator can't approve |
 | J6 | Reports: PDF, Excel, print | Each report opens/prints correctly |
 | J7 | Polish UI (FlatLaf, icons, consistent layout), test every rule, rehearse the viva | Viva script runs top to bottom |
 
-**Viva script:** start ActiveMQ → server → client; log in, OTP arrives by email; officer registers a household outside their sector → refused; registers inside it with a head → OK; duplicate national ID → refused; supervisor approves; analyst tries to edit → refused; enrol in a programme twice → refused; reports to PDF/Excel/print; deactivated user can't log in; audit log; logout. Be ready to explain any class and change a rule live.
+**Viva script:** start ActiveMQ → server → client; log in, OTP arrives by email; officer registers a household outside their sector → refused; registers inside it with a head → OK; duplicate national ID → refused; supervisor approves; analyst tries to edit → refused; enrol in a programme twice → refused; **calculate the household's budget estimate; analyst simulates a budget allocation; the same analyst tries to approve → refused; supervisor approves**; reports to PDF/Excel/print; deactivated user can't log in; audit log; logout. Be ready to explain any class and change a rule live (e.g. a parameter rate or the rounding rule).
+
+**Career note:** the formula and the allocation split are pure functions, so they are the best place to write your first **JUnit 5** tests. Interviewers like seeing tests, and they will catch rounding mistakes before the viva.
 
 ---
 
-## 12. Schedule for both projects (Sabbath respected: Friday stop 17:30, Saturday start 17:30)
+## 12. Schedule: both projects in parallel (Sabbath respected: Friday stop 17:30, Saturday start 17:30)
+
+Every working day has a **PL/SQL block** (main, daytime) and a **Java block** (2–4 h). PL/SQL is due first (Wed 16, 23:59), so when a day runs late, PL/SQL wins until the 16th; after that, Java gets all the time.
 
 | Day | PL/SQL UHIS (due Wed 16, 23:59) | UHISJAVA (due Sat 19) |
 | --- | --- | --- |
-| Mon 7 | Phase 0 + phase 1 | Evening: installs (J0) |
-| Tue 8 | Phase 2 import + load report | — |
-| Wed 9 | Phase 3 security, errors, audit | — |
-| Thu 10 | Phase 4 core calculations | — |
-| Fri 11 (until 17:30) | Phases 5 + 6 triggers, rules, forecast | — |
-| Sat 12 (from 17:30) | Phase 7 Option B (start) | — |
-| Sun 13 | Phase 7 finish (**safe point**) + phase 8 AI | — |
-| Mon 14 | Phase 9 findings, README, screenshots, PDF report | Evening: J1 entities |
-| Tue 15 | Phase 10 Electron **only if time** | J2 DAOs + services, J3 RMI |
-| Wed 16 | Final checks, **push by noon** | Afternoon: J4 OTP + broker |
-| Thu 17 | — | J5 Swing screens |
-| Fri 18 (until 17:30) | — | J6 reports, J7 polish + rehearsal. **Finished.** |
-| Sat 19 (from 17:30) | — | Buffer only |
+| Mon 7 | Phase 0 finish + phase 1 schema | J0 installs, 3 Maven projects, database, `.gitignore` |
+| Tue 8 | Phase 2 EICV import + load report | J1 entities 1–10 + `hibernate.cfg.xml` |
+| Wed 9 | Phase 3 security, errors, audit | J1 entities 11–15 (budget) + seed data |
+| Thu 10 | Phase 4 core calculations | J2 GenericDao + DAOs + services (B1–B8) + budget formula with JUnit tests |
+| Fri 11 (**stop 17:30**) | Phase 5 triggers + rule tests | J3 RMI: remote interfaces, DTOs, `MainServer` on 5050 |
+| Sat 12 (**from 17:30**) | Phase 6 forecast | — |
+| Sun 13 | Phase 7 Option B + demo script (**PL/SQL safe point**) | J3 sessions + permission checks; J4 start (ActiveMQ) |
+| Mon 14 | Phase 8 AI + phase 9 findings | J4 OTP email + verify + logout |
+| Tue 15 | Phase 11 README, screenshots, PDF report, rehearsal | J5 Swing: Login, OTP, Main, Households, Members |
+| Wed 16 | Final checks, **PL/SQL final push by noon** (Electron optional, only if everything else is done) | J5 Assessment, Verification, Programmes, Users, Locations |
+| Thu 17 | — | J5b budget screens + simulator; J6 reports (PDF, Excel, print) |
+| Fri 18 (**stop 17:30**) | — | J7 polish, test every rule, viva rehearsal. **Finished.** |
+| Sat 19 (**from 17:30**) | — | Buffer only; submit |
+
+**Optional items (only if ahead of schedule):** PL/SQL Electron app (phase 10) and Excel card import (phase 2b); Java priority-first allocation and estimate-vs-actual charts.
