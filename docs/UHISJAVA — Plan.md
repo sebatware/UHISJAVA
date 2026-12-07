@@ -1,4 +1,4 @@
-# UHISJAVA — Unified Household Information System (Java final-term project)
+# UHISJAVA — URUGO Household Intelligence System (Java final-term project)
 
 **Course brief:** distributed Java application with Java RMI, Swing (JFrame), MVC + DAO, Hibernate. 40 marks.
 **Due:** Saturday 19 Dec 2026. Because of the Sabbath, **finish by Friday 18 Dec, 17:30**; Saturday evening is buffer only.
@@ -27,54 +27,60 @@ Allocation approval is a **separate permission** (`APPROVE_ALLOCATION`), held by
 
 ## 2. Architecture
 
+**Setup decision (7 Dec): "hybrid".** Modern tools (Apache NetBeans 32, JDK 21, **Maven**, Hibernate 6) with the **same structure taught in class** (as in `TaxationManagementSystemRMIServerV9` / `...ClientV9`), so every part is familiar in the viva.
+
 ```
-UHISClient28321  (Swing: views + controllers)      ← no database access, no Hibernate
-        │  Java RMI (registry on port 5050)
+UHISClient28321  (Swing views built with the NetBeans GUI builder)   ← never touches the database
+        │  Java RMI (registry on port 5050, one name per service)
         ▼
-UHISServer28321  (remote → service → DAO → Hibernate)
+UHISServer28321  (controller/Server → service.implementation → dao → Hibernate)
         │                         │
         ▼                         ▼
 PostgreSQL 18 (port 5432)     ActiveMQ (queue uhis.otp) → OTP consumer → Gmail SMTP
-database: 28321_unified_household_information_system_db
-
-UHISCommon28321  (small library used by BOTH apps: remote interfaces, DTOs, exceptions)
+database: 28321_urugo_household_intelligence_system_db
 ```
 
-**Why a common library?** RMI needs the *same* interface and data classes on both sides. Keeping one copy avoids "class not found" and version mismatch errors. The brief's two apps are still the client and the server; the common jar is just shared code.
+**Like in class:**
+- Two NetBeans projects only. The **client keeps its own copy** of the `model` and `service` packages, with **exactly the same package names and the same `serialVersionUID`**; otherwise RMI can't match the classes.
+- The entities themselves (`implements Serializable`) travel over RMI; no separate DTO classes.
+- `LocateRegistry.createRegistry(5050)` then `registry.rebind("household", new HouseholdServiceImpl())`, one name per service.
+- Service implementations `extends UnicastRemoteObject implements XService`.
 
-**Why DTOs instead of sending Hibernate entities over RMI?** Entities have lazy-loaded relationships that only work while the Hibernate session is open on the server. Sent to the client, they throw `LazyInitializationException` and can leak fields such as password hashes. The server converts entities to plain `Serializable` DTOs.
+**What we do better than the class version (and why):**
+1. **Maven instead of jars added by hand.** `pom.xml` lists the libraries and NetBeans downloads them. No more broken `file.reference` paths when a folder moves.
+2. **Lazy loading.** Entities sent to the client must already contain what the screen needs. The DAO loads related data with `JOIN FETCH` before the session closes, otherwise the client gets `LazyInitializationException`. The client's `pom.xml` also includes `hibernate-core` (like the Hibernate library in the class client) so Hibernate's collection classes can be deserialised.
+3. **No password hashes leave the server.** Before an `AppUser` is returned, the service sets `passwordHash = null` on the detached copy (the session is closed, so nothing is saved).
+4. **Security inside every service method**, not in the view: `SecurityGuard.require(token, Permission.X)` is the first line of each method.
 
-### Packages
+### Packages (same layout in both projects where shared)
 
 ```
-UHISServer28321/src/main/java/rw/uhis/server/
-  entity/      Hibernate @Entity classes
-  dao/         GenericDao<T> + one DAO per entity (HouseholdDao, …)
-  service/     business rules and transactions (HouseholdService, …)
-  remote/      RMI implementations (HouseholdRemoteImpl extends UnicastRemoteObject)
-  security/    SessionManager, PasswordHasher (BCrypt), Permission checks
-  messaging/   OtpProducer (sends to ActiveMQ), OtpConsumer (listens, sends email)
-  config/      HibernateUtil, AppConfig (reads server.properties)
-  MainServer.java   starts the registry on 5050 and binds the services
+UHISServer28321/src/main/java/rw/uhis/
+  model/                    @Entity classes + enums (EHouseholdStatus, ERole, …)   ← copied to client
+  service/                  remote interfaces (HouseholdService extends Remote)     ← copied to client
+  exception/                custom exceptions (section 6)                           ← copied to client
+  service/implementation/   HouseholdServiceImpl … (rules B1–B8, transactions)
+  dao/                      HibernateUtil, GenericDao<T>, HouseholdDao, …
+  security/                 SessionManager, SecurityGuard, PasswordHasher (BCrypt)
+  messaging/                OtpProducer, OtpConsumer, MailSender
+  controller/Server.java    creates the registry on 5050 and rebinds every service
+  src/main/resources/hibernate.cfg.xml, server.properties (git-ignored)
 
-UHISCommon28321/src/main/java/rw/uhis/common/
-  remote/      HouseholdRemote, AuthRemote, … (extend java.rmi.Remote)
-  dto/         HouseholdDTO, MemberDTO, …  (implements Serializable)
-  exception/   custom exceptions (section 6)
-
-UHISClient28321/src/main/java/rw/uhis/client/
-  view/        JFrames: LoginFrame, OtpFrame, MainFrame, HouseholdFrame, …
-  controller/  one per view; calls the remote services, shows JOptionPane messages
-  util/        RmiClient (looks up services), TableModels, validators for input format
-  MainClient.java
+UHISClient28321/src/main/java/rw/uhis/
+  model/, service/, exception/   identical copies from the server
+  view/        JFrames (.form + .java): LoginPage, OtpPage, Dashboard, HouseholdManagementPage, …
+  util/        RmiClient (registry lookup), TableHelper, InputValidator, ReportExporter
+  Main.java
 ```
+
+**Copying rule:** whenever a `model`, `service` or `exception` class changes on the server, copy it to the client straight away. A mismatch shows up as `InvalidClassException` or `ClassNotFoundException` at runtime, a classic viva question.
 
 ---
 
 ## 3. Database: entities and relationships
 
 Database name (PostgreSQL needs quotes because it starts with a digit):
-`CREATE DATABASE "28321_unified_household_information_system_db";`
+`CREATE DATABASE "28321_urugo_household_intelligence_system_db";`
 
 | # | Entity | Key fields |
 | --- | --- | --- |
@@ -145,11 +151,11 @@ Example with demo rates (25,000 / 15,000 / 5,000 / 30,000): 5 members, 2 in scho
 Why proportional: it's easy to explain in the viva, treats everyone by the same rule, and can never exceed the budget. A possible extension is priority-first (largest gap or disability first); mention it as future work.
 
 **Service (server):** `HouseholdBudgetService`
-- `BudgetPredictionDTO calculateEstimate(token, householdId)` — checks permission, loads data via DAOs, applies the formula, saves a `BudgetPrediction`, returns the DTO.
-- `SimulationDTO simulateAllocation(token, programId, availableBudget)`
+- `BudgetPrediction calculateEstimate(token, householdId)` — checks permission, loads data via DAOs, applies the formula, saves a `BudgetPrediction`, returns it.
+- `AllocationSimulation simulateAllocation(token, programId, availableBudget)` (returned with its allocation lines already loaded)
 - `void approveSimulation(token, simulationId)`
-- `BudgetParameterDTO activateParameters(token, newValues)` — creates a new version, deactivates the old one.
-- `List<EstimateVsActualDTO> compareWithExpenses(token, householdId)`
+- `BudgetParameter activateParameters(token, newValues)` — creates a new version, deactivates the old one.
+- `List<EstimateVsActualRow> compareWithExpenses(token, householdId)` (`EstimateVsActualRow` is a small `Serializable` report class in `model.report`, not an entity)
 
 All calculations run on the **server**. Swing only sends the request through RMI and shows the result.
 
@@ -199,7 +205,7 @@ The client checks are only for convenience; **the server always checks again**. 
 
 ---
 
-## 6. Custom exceptions (in UHISCommon, so the client knows them)
+## 6. Custom exceptions (package `rw.uhis.exception`, copied to the client so it knows them)
 
 `UhisException` (base, checked) → `UnauthorizedAccessException`, `UserNotActiveException`, `InvalidCredentialsException`, `InvalidOtpException`, `HouseholdAlreadyExistsException`, `InvalidHouseholdException`, `InvalidAssessmentException`, `DuplicateEnrolmentException`, `BudgetRuleException`, `ValidationException` (carries a list of field errors).
 
@@ -219,7 +225,7 @@ Remote methods declare `throws RemoteException, UhisException`. The server **cat
 | Household budget estimate (needs, gap, inputs, parameter version) | ✓ | | ✓ |
 | Allocation simulation (per household, total, remaining, not fully covered) | ✓ | ✓ | ✓ |
 
-The **server** builds the report data (DTO lists). The **client** renders it: PDF with OpenPDF, Excel with Apache POI, printing with `JTable.print()`. The data comes from the server, so the client still has no database access.
+The **server** builds the report data (lists of entities or small `model.report` row classes). The **client** renders it: PDF with OpenPDF, Excel with Apache POI, printing with `JTable.print()`. The data comes from the server, so the client still has no database access.
 
 ---
 
@@ -273,10 +279,10 @@ The **server** builds the report data (DTO lists). The **client** renders it: PD
 
 | Step | What | Done when |
 | --- | --- | --- |
-| J0 | Installs; create the 3 Maven projects in NetBeans; create the database | All 3 build; pgAdmin shows the database |
+| J0 | Installs; create the 2 Maven projects (Java with Maven → Java Application) in NetBeans 32; create the database | Both build; pgAdmin shows the database |
 | J1 | Entities + `hibernate.cfg.xml` (`hbm2ddl.auto=update` while developing) + seed roles, admin user, locations, programmes | Tables appear in pgAdmin with the right FKs |
 | J2 | GenericDao + DAOs; services with rules B1–B6, T4–T6; AuditLog writes | A small `main` test creates a household with members |
-| J3 | Remote interfaces + DTOs + implementations; `MainServer` on 5050; SessionManager + permission checks | Client stub can call `ping()` and get an `UnauthorizedAccessException` without a token |
+| J3 | Remote service interfaces + implementations; `controller/Server` on 5050; copy model/service/exception to the client; SessionManager + permission checks | Client stub can call `ping()` and get an `UnauthorizedAccessException` without a token |
 | J4 | Login → OTP via ActiveMQ → email → verify → session; logout | Code arrives by email; 3 wrong codes block; expired code refused |
 | J5 | Swing: Login, OTP, Main (role-based menu), Households, Members, Assessment, Verification, Programmes, Users, Locations, Audit | Full CRUD + search through JTable; all messages via JOptionPane |
 | J5b | Budget module: `HouseholdBudgetService` (+ unit tests of the formula and the proportional split), Parameters screen, Estimate screen, Expenses screen, Simulator screen | Example household gives 80,000; a 5 M simulation never exceeds 5 M; creator can't approve |
@@ -295,11 +301,11 @@ Every working day has a **PL/SQL block** (main, daytime) and a **Java block** (2
 
 | Day | PL/SQL UHIS (due Wed 16, 23:59) | UHISJAVA (due Sat 19) |
 | --- | --- | --- |
-| Mon 7 | Phase 0 finish + phase 1 schema | J0 installs, 3 Maven projects, database, `.gitignore` |
+| Mon 7 | Phase 0 finish + phase 1 schema | J0 installs, 2 Maven projects, database, `.gitignore` |
 | Tue 8 | Phase 2 EICV import + load report | J1 entities 1–10 + `hibernate.cfg.xml` |
 | Wed 9 | Phase 3 security, errors, audit | J1 entities 11–15 (budget) + seed data |
 | Thu 10 | Phase 4 core calculations | J2 GenericDao + DAOs + services (B1–B8) + budget formula with JUnit tests |
-| Fri 11 (**stop 17:30**) | Phase 5 triggers + rule tests | J3 RMI: remote interfaces, DTOs, `MainServer` on 5050 |
+| Fri 11 (**stop 17:30**) | Phase 5 triggers + rule tests | J3 RMI: service interfaces + implementations, `Server` on 5050, client copies |
 | Sat 12 (**from 17:30**) | Phase 6 forecast | — |
 | Sun 13 | Phase 7 Option B + demo script (**PL/SQL safe point**) | J3 sessions + permission checks; J4 start (ActiveMQ) |
 | Mon 14 | Phase 8 AI + phase 9 findings | J4 OTP email + verify + logout |
