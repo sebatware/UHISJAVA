@@ -94,13 +94,10 @@ public class HouseholdMemberDao {
         }
     }
 
-    // how many members a household has; used before deleting a household
-    // returns -1 on a database error, so the caller can never mistake an error for "no members"
+
     public long countByHousehold(int householdId) {
         try (Session ss = HibernateUtil.getSessionFactory().openSession()) {
-            return ss.createQuery("SELECT COUNT(m) FROM HouseholdMember m WHERE m.household.id = :hid", Long.class)
-                    .setParameter("hid", householdId)
-                    .uniqueResult();
+            return ss.createQuery("SELECT COUNT(m) FROM HouseholdMember m WHERE m.household.id = :hid", Long.class).setParameter("hid", householdId).uniqueResult();
         } catch (Exception e) {
             e.printStackTrace();
             return -1;

@@ -71,13 +71,10 @@ public class OtpNotificationDao {
         }
     }
 
-    // the newest OTP of this user that has not been used yet (login checks expiry and attempts)
+  
     public OtpNotification findLatestUnusedByUser(int userId) {
         try (Session ss = HibernateUtil.getSessionFactory().openSession()) {
-            return ss.createQuery("SELECT o FROM OtpNotification o WHERE o.user.id = :uid AND o.used = false ORDER BY o.createdAt DESC", OtpNotification.class)
-                    .setParameter("uid", userId)
-                    .setMaxResults(1)
-                    .uniqueResult();
+            return ss.createQuery("SELECT o FROM OtpNotification o WHERE o.user.id = :uid AND o.used = false ORDER BY o.createdAt DESC", OtpNotification.class).setParameter("uid", userId).setMaxResults(1).uniqueResult();
         } catch (Exception e) {
             e.printStackTrace();
             return null;

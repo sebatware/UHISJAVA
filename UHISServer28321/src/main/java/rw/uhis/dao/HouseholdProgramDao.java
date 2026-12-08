@@ -93,8 +93,6 @@ public class HouseholdProgramDao {
         }
     }
 
-    // how many HouseholdProgram rows point to this household; used before deleting a household
-    // returns -1 on a database error, so the caller can never mistake an error for "none"
     public long countByHousehold(int householdId) {
         try (Session ss = HibernateUtil.getSessionFactory().openSession()) {
             return ss.createQuery("SELECT COUNT(hp) FROM HouseholdProgram hp WHERE hp.household.id = :hid", Long.class)

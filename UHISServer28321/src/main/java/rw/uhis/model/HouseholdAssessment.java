@@ -12,9 +12,10 @@ import jakarta.persistence.GenerationType;
 import jakarta.persistence.Id;
 import jakarta.persistence.JoinColumn;
 import jakarta.persistence.ManyToOne;
+import jakarta.persistence.OneToOne;
 import java.io.Serializable;
 import java.math.BigDecimal;
-import java.time.LocalDate;
+
 import java.time.LocalDateTime;
 
 /**
@@ -40,8 +41,8 @@ public class HouseholdAssessment implements  Serializable{
     private String supervisorComment;
     private LocalDateTime reviewedAt;
     
-     @ManyToOne
-     @JoinColumn(name = "household")
+     @OneToOne
+     @JoinColumn(name = "household",unique = true)
      private Household household;
      
      @ManyToOne

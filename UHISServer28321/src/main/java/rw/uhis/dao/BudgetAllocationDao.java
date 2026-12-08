@@ -93,8 +93,7 @@ public class BudgetAllocationDao {
         }
     }
 
-    // how many BudgetAllocation rows point to this household; used before deleting a household
-    // returns -1 on a database error, so the caller can never mistake an error for "none"
+    
     public long countByHousehold(int householdId) {
         try (Session ss = HibernateUtil.getSessionFactory().openSession()) {
             return ss.createQuery("SELECT COUNT(ba) FROM BudgetAllocation ba WHERE ba.household.id = :hid", Long.class)

@@ -15,6 +15,7 @@ import jakarta.persistence.JoinColumn;
 import jakarta.persistence.JoinTable;
 import jakarta.persistence.ManyToMany;
 import jakarta.persistence.ManyToOne;
+import jakarta.persistence.OneToMany;
 import java.io.Serializable;
 import java.time.LocalDate;
 import java.time.LocalDateTime;
@@ -41,18 +42,23 @@ public class Household implements  Serializable{
     @ManyToOne
     @JoinColumn(name = "registeredBy")
     private AppUser registeredBy;
-
+    @OneToMany(mappedBy = "household")
+    private Set<HouseholdMember> householdMembers;
+    
     public Household() {
     }
 
-    public Household(int id, String householdCode, EHouseholdStatus householdStatus, LocalDateTime registeredAt, Location location, AppUser registeredBy) {
+    public Household(int id, String householdCode, EHouseholdStatus householdStatus, LocalDateTime registeredAt, Location location, AppUser registeredBy, Set<HouseholdMember> householdMembers) {
         this.id = id;
         this.householdCode = householdCode;
         this.householdStatus = householdStatus;
         this.registeredAt = registeredAt;
         this.location = location;
         this.registeredBy = registeredBy;
+        this.householdMembers = householdMembers;
     }
+
+  
 
     public int getId() {
         return id;
@@ -100,6 +106,14 @@ public class Household implements  Serializable{
 
     public void setRegisteredBy(AppUser registeredBy) {
         this.registeredBy = registeredBy;
+    }
+
+    public Set<HouseholdMember> getHouseholdMembers() {
+        return householdMembers;
+    }
+
+    public void setHouseholdMembers(Set<HouseholdMember> householdMembers) {
+        this.householdMembers = householdMembers;
     }
     
 
