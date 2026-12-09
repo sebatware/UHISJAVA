@@ -20,3 +20,7 @@ Thumbs.db
 .DS_Store
 .idea/
 *.iml
+
+# Java code stays on this PC only: GitHub gets the plan (docs/) and nothing else
+UHISServer28321/
+UHISClient28321/

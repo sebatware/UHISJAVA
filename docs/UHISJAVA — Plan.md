@@ -2,7 +2,7 @@
 
 **Course brief:** distributed Java application with Java RMI, Swing (JFrame), MVC + DAO, Hibernate. 40 marks.
 **Due:** Saturday 19 Dec 2026. Because of the Sabbath, **finish by Friday 18 Dec, 17:30**; Saturday evening is buffer only.
-**Git:** own repo, https://github.com/sebatware/UHISJAVA (`C:\uhis\UHISJAVA`). Java only; nothing from the PL/SQL project goes here, and no Java goes into the PL/SQL repo. `server.properties` (passwords) is git-ignored.
+**Git:** own repo, https://github.com/sebatware/UHISJAVA (`C:\uhis\UHISJAVA`). **Since 8 Dec, GitHub holds this plan only**: both code projects (`UHISServer28321/`, `UHISClient28321/`) are git-ignored and stay on this PC (commits before 8 Dec still contain early code in the history; no force-push). Nothing from the PL/SQL project goes here. `server.properties` (passwords) is git-ignored.
 **How it differs from the PL/SQL project:** PL/SQL imports the EICV survey and works at **district** level (forecasting, policy budgets). UHISJAVA works on **individual households registered by hand**, and its budget module estimates one household's needs and simulates one programme's budget.
 **How we work:** you write most of the code; I explain the design, review, debug, and write the parts we agree on.
 
@@ -50,7 +50,9 @@ database: 28321_urugo_household_intelligence_system_db
 1. **Maven instead of jars added by hand.** `pom.xml` lists the libraries and NetBeans downloads them. No more broken `file.reference` paths when a folder moves.
 2. **Lazy loading.** Entities sent to the client must already contain what the screen needs. The DAO loads related data with `JOIN FETCH` before the session closes, otherwise the client gets `LazyInitializationException`. The client's `pom.xml` also includes `hibernate-core` (like the Hibernate library in the class client) so Hibernate's collection classes can be deserialised.
 3. **No password hashes leave the server.** Before an `AppUser` is returned, the service sets `passwordHash = null` on the detached copy (the session is closed, so nothing is saved).
-4. **Security inside every service method**, not in the view: `SecurityGuard.require(token, Permission.X)` is the first line of each method.
+4. **Security inside every service method**, not in the view: `SecurityGuard.requireRole(token, "ADMIN", ...)` is the first line of each method (decision S1 A, 8 Dec). Login returns a random UUID **session token**; the server keeps `token -> user id` (SessionManager, 30 min sliding expiry) and **re-reads the user from the database on every call**, so a deactivation or role change applies at the next click. The client never sends its own role.
+5. **`java.rmi.server.hostname`** is set as the first line of `Server.main` (default `127.0.0.1`, or the LAN IP passed as an argument for a client on another PC), before any object is exported, because the address is written into every stub.
+6. **The client's model classes are plain serialisable POJOs**: the JPA annotations are removed on the client (serialisation compares only class name, fields and `serialVersionUID`). The client still needs `hibernate-core` because a loaded collection arrives as Hibernate's `PersistentSet`.
 
 ### Packages (same layout in both projects where shared)
 
@@ -60,16 +62,16 @@ UHISServer28321/src/main/java/rw/uhis/
   service/                  remote interfaces (HouseholdService extends Remote)     ← copied to client
   exception/                custom exceptions (section 6)                           ← copied to client
   service/implementation/   HouseholdServiceImpl … (rules B1–B8, transactions)
-  dao/                      HibernateUtil, GenericDao<T>, HouseholdDao, …
+  dao/                      HibernateUtil, one DAO per entity (HouseholdDao, …)
   security/                 SessionManager, SecurityGuard, PasswordHasher (BCrypt)
   messaging/                OtpProducer, OtpConsumer, MailSender
-  controller/Server.java    creates the registry on 5050 and rebinds every service
-  src/main/resources/hibernate.cfg.xml, server.properties (git-ignored)
+  controller/Server.java    hostname, first-start bootstrap (roles + first ADMIN typed in the console), registry on 5050 (static field), rebinds every service
+  src/main/resources/META-INF/persistence.xml (unit UHISPU), server.properties (git-ignored)
 
 UHISClient28321/src/main/java/rw/uhis/
   model/, service/, exception/   identical copies from the server
   view/        JFrames (.form + .java): LoginPage, OtpPage, Dashboard, HouseholdManagementPage, …
-  util/        RmiClient (registry lookup), TableHelper, InputValidator, ReportExporter
+  util/        ClientSession (token + current user), RmiClient (registry lookup), TableHelper, InputValidator, ReportExporter
   Main.java
 ```
 
@@ -118,7 +120,7 @@ Database name (PostgreSQL needs quotes because it starts with a digit):
 
 **Locations:** one table, four levels. Seed **one district** with 2–3 sectors and their real cells and villages. You collect the real names (from MINALOC/NISR lists); don't invent them. Officers get a sector; they may only register households in villages under that sector.
 
-### 3a. Relationships as built (code state at end of 7 Dec 2026)
+### 3a. Relationships as built (code state at end of 8 Dec 2026)
 
 All 15 entities and 15 tables exist (Hibernate `update` mode). Every relationship written so far is a `@ManyToOne`, owned by the "many" side, with a `@JoinColumn`. Hibernate table names come from the entity names (PostgreSQL lowercases them), except `appusers`, `locations` and `roles` (set with `@Table`).
 
@@ -130,7 +132,7 @@ All 15 entities and 15 tables exist (Hibernate `update` mode). Every relationshi
 | 4 | Household | `location` | Location | `household_location` | Village the household lives in |
 | 5 | Household | `registeredBy` | AppUser | `registeredBy` | Officer who registered it |
 | 6 | HouseholdMember | `household` | Household | `household` | Household the person belongs to |
-| 7 | HouseholdAssessment | `household` | Household | `household` | Household assessed (several over time) |
+| 7 | HouseholdAssessment | `household` | Household | `household` (**UNIQUE**) | **`@OneToOne`** since 8 Dec: one assessment per household (J2) |
 | 8 | HouseholdAssessment | `reviewedBy` | AppUser | `reviewedBy` | Supervisor who reviewed it |
 | 9 | HouseholdProgram | `household` | Household | `household_id` | Join entity: the enrolled household |
 | 10 | HouseholdProgram | `governmentProgram` | GovernmentProgram | `governmentprogram_id` | Join entity: the programme |
@@ -149,21 +151,34 @@ All 15 entities and 15 tables exist (Hibernate `update` mode). Every relationshi
 | 23 | BudgetAllocation | `allocationSimulation` | AllocationSimulation | `allocationSimulation` | Simulation this line belongs to |
 | 24 | BudgetAllocation | `household` | Household | `household_id` | Household that receives the amount |
 
+| 25 | Household | `householdMembers` | HouseholdMember (Set) | none: `mappedBy = "household"` | **`@OneToMany`** since 8 Dec (J1): the reverse view of row 6 |
+
 `GovernmentProgram` and `Role` point to nothing; they are only pointed to.
 
 **Delete rule (decided 7 Dec):** block and explain. Each DAO that holds a link to Household has `countByHousehold(int)` (returns -1 on error). The service refuses to delete when the count is not 0. Open question: should a DRAFT AllocationSimulation delete its own BudgetAllocation lines in one transaction?
 
 **Household code (decided 7 Dec):** generated by the server as `UHIS` + year + 5 digits (`UHIS202600001`), in a `synchronized` service method, plus `@Column(unique = true, nullable = false, length = 13)`.
 
-### ⚠ RESUME HERE (next Java session): relationship types vs the marks
+### Relationship types (decided and built 8 Dec): §10 asks for all 3
 
-§10 gives **10 marks** for "Persistence, DAO, relationships: all 3 relationship types". The code above has only `@ManyToOne` (and a join entity). Missing:
+| # | Type | Where | Decision |
+| --- | --- | --- | --- |
+| J1 | **One-to-many** | `Household.householdMembers`: `@OneToMany(mappedBy = "household")`, `Set<HouseholdMember>` | A. No new column: the foreign key stays in `householdmember.household`; `mappedBy` names the owning field. LAZY: load with `LEFT JOIN FETCH` before sending over RMI |
+| J2 | **One-to-one** | `HouseholdAssessment.household`: `@OneToOne @JoinColumn(name = "household", unique = true)` | A. One current assessment per household; a re-assessment updates it and the old values go to the AuditLog. `UNIQUE (household)` verified in PostgreSQL |
+| J3 | **Many-to-many** | `HouseholdProgram` (join entity: Household <-> GovernmentProgram, with its own data) | B. A user keeps ONE role. In the report and viva: "the link carries data (dates, status, verifier), so it is mapped as a join entity with two `@ManyToOne`, the JPA best practice for a many-to-many with attributes" |
 
-1. **One-to-many (`@OneToMany(mappedBy = "...")`).** Candidate: `Household.members` with `mappedBy = "household"`. `mappedBy` = the Java field name in the child. It is lazy, so fetch it with `JOIN FETCH` before sending a Household over RMI.
-2. **One-to-one (`@OneToOne`).** Candidate: decide if a household has **one** assessment (then `HouseholdAssessment.household` becomes `@OneToOne @JoinColumn(unique = true)`), or pick another true 1:1 pair.
-3. **Many-to-many (`@ManyToMany @JoinTable`).** Candidate: AppUser ↔ Role (a user may hold several roles), with `fetch = FetchType.EAGER` so the roles travel over RMI at login. HouseholdProgram stays as the "many-to-many with data" example.
+Verified 8 Dec after dropping and recreating the 15 (empty) tables: `UNIQUE (householdcode)`, `UNIQUE (householdassessment.household)`, 24 foreign keys, no members column in `household`. Learned: `mappedBy` together with `@JoinColumn` stops Hibernate at startup (`AnnotationException`).
 
-Decide these first, then: `DROP TABLE household CASCADE` (and any changed tables) so Hibernate recreates them; add `HouseholdDao.findLastCodeOfYear`; change `searchById` in LocationDao and AllocationSimulationDao to take `int id`; then the service layer.
+### Progress log
+
+- **7 Dec.** J0 installs and projects; 15 entities; HibernateUtil; one DAO per entity with `countByHousehold` (returns -1 on error).
+- **8 Dec.** Relationships J1-J3 (above). `searchById(int)` everywhere. `HouseholdDao.findLastCodeOfYear` (fixed-width codes make `MAX` safe; errors propagate on purpose). Server side of login: `ServiceException`; `SessionManager`, `PasswordHasher` (jBCrypt, cost 12), `SecurityGuard` (`requireUser`, `requireRole`, `requireSector`); `AuthService` + `AuthServiceImpl` (login / logout / currentUser, hash set to null); `controller.Server` (hostname, bootstrap of 4 roles + first ADMIN, registry 5050, `"auth"`). Client project created with the copied `model` (annotations removed), `service`, `exception`; the first RMI login call reached the server. Bugs met: a missing `!` in the password check (would accept any wrong password); the registry garbage-collected when only a local variable held it (fix: static field); `exec.mainClass` still pointing to the deleted starter class.
+
+### ⚠ RESUME HERE (next Java session, Sat 12 Dec from 17:30)
+
+1. `Login.java`: password field must be a `JPasswordField` read with `getPassword()` and **not trimmed**; keep the token in `ClientSession`; dialogs for `ServiceException` (the reason) and `RemoteException` / `NotBoundException` (server unreachable). Remove `jbcrypt` from the client pom.
+2. Test: right password, wrong password, server stopped. If the admin password is unknown: `DELETE FROM appusers;` and restart the server (the bootstrap asks again).
+3. Main window by role, then `UserService` (ADMIN creates users, T4) + Users screen, then `HouseholdService` (code generation, sector rule, block-delete, `getWithMembers`) + household screens.
 
 ---
 
@@ -210,7 +225,9 @@ All calculations run on the **server**. Swing only sends the request through RMI
 
 ## 4. Login, OTP and the message broker
 
-1. **LoginFrame**: username + password → `AuthRemote.login()`.
+(Built 8 Dec: steps 1-2 and 6-7 with `AuthService`; until the OTP exists, `login` returns the session token directly and refusals are `ServiceException`.)
+
+1. **LoginFrame**: username + password → `AuthService.login()`.
 2. **Server**: find the user, check `active` (else `UserNotActiveException`), check the BCrypt hash (else `InvalidCredentialsException`, same message for wrong user or password).
 3. **Server** creates a 6-digit OTP with `SecureRandom`, stores only its **hash**, expiry **5 min**, attempts 0, and puts a message `{otpId, email, code}` on the ActiveMQ queue `uhis.otp`. Login returns a *pending* token.
 4. **OtpConsumer** (a JMS `MessageListener`, running separately from the request) sends the email via Gmail SMTP with Jakarta Mail and sets `deliveryStatus = SENT` (or `FAILED`).
@@ -256,7 +273,9 @@ The client checks are only for convenience; **the server always checks again**. 
 
 `UhisException` (base, checked) → `UnauthorizedAccessException`, `UserNotActiveException`, `InvalidCredentialsException`, `InvalidOtpException`, `HouseholdAlreadyExistsException`, `InvalidHouseholdException`, `InvalidAssessmentException`, `DuplicateEnrolmentException`, `BudgetRuleException`, `ValidationException` (carries a list of field errors).
 
-Remote methods declare `throws RemoteException, UhisException`. The server **catches database errors** (e.g. `ConstraintViolationException`), logs them, and throws a friendly `UhisException`. The client never sees an SQL error or stack trace.
+**As built (8 Dec):** one checked `ServiceException` (message written for the user). Subclasses are added only where the client must react differently (e.g. `InvalidOtpException` to return to the OTP screen). `RemoteException` = the system failed (server unreachable); `ServiceException` = a rule said no.
+
+Remote methods declare `throws RemoteException, ServiceException`. The server **catches database errors** (e.g. `ConstraintViolationException`), logs them, and throws a friendly `UhisException`. The client never sees an SQL error or stack trace.
 
 ---
 
@@ -324,6 +343,8 @@ The **server** builds the report data (lists of entities or small `model.report`
 
 ## 11. Build order (each step runs before the next starts)
 
+Status 8 Dec: **J0 done; J1 done** (seed: roles + first admin so far); **J2 done for DAOs** (services start with J3); **J3 half done** (AuthService, SessionManager, SecurityGuard, Server on 5050; other services to do).
+
 | Step | What | Done when |
 | --- | --- | --- |
 | J0 | Installs; create the 2 Maven projects (Java with Maven → Java Application) in NetBeans 32; create the database | Both build; pgAdmin shows the database |
@@ -344,22 +365,19 @@ The **server** builds the report data (lists of entities or small `model.report`
 
 ## 12. Schedule: both projects in parallel (Sabbath respected: Friday stop 17:30, Saturday start 17:30)
 
-Every working day has a **PL/SQL block** (main, daytime) and a **Java block** (2–4 h). PL/SQL is due first (Wed 16, 23:59), so when a day runs late, PL/SQL wins until the 16th; after that, Java gets all the time.
+**Revised 9 Dec.** The PL/SQL deadline moved to **Sat 12 Dec** (finished Fri 11 before 17:30), so PL/SQL gets all the time until then and Java restarts **Sat 12 at 17:30**. Java was already ahead (J3 half done on 8 Dec).
 
-| Day | PL/SQL UHIS (due Wed 16, 23:59) | UHISJAVA (due Sat 19) |
-| --- | --- | --- |
-| Mon 7 | Phase 0 finish + phase 1 schema | J0 installs, 2 Maven projects, database, `.gitignore` |
-| Tue 8 | Phase 2 EICV import + load report | J1 entities 1–10 + `hibernate.cfg.xml` |
-| Wed 9 | Phase 3 security, errors, audit | J1 entities 11–15 (budget) + seed data |
-| Thu 10 | Phase 4 core calculations | J2 GenericDao + DAOs + services (B1–B8) + budget formula with JUnit tests |
-| Fri 11 (**stop 17:30**) | Phase 5 triggers + rule tests | J3 RMI: service interfaces + implementations, `Server` on 5050, client copies |
-| Sat 12 (**from 17:30**) | Phase 6 forecast | — |
-| Sun 13 | Phase 7 Option B + demo script (**PL/SQL safe point**) | J3 sessions + permission checks; J4 start (ActiveMQ) |
-| Mon 14 | Phase 8 AI + phase 9 findings | J4 OTP email + verify + logout |
-| Tue 15 | Phase 11 README, screenshots, PDF report, rehearsal | J5 Swing: Login, OTP, Main, Households, Members |
-| Wed 16 | Final checks, **PL/SQL final push by noon** (Electron optional, only if everything else is done) | J5 Assessment, Verification, Programmes, Users, Locations |
-| Thu 17 | — | J5b budget screens + simulator; J6 reports (PDF, Excel, print) |
-| Fri 18 (**stop 17:30**) | — | J7 polish, test every rule, viva rehearsal. **Finished.** |
-| Sat 19 (**from 17:30**) | — | Buffer only; submit |
+| Day | UHISJAVA (due Sat 19; finished Fri 18 before 17:30) |
+| --- | --- |
+| Mon 7 - Tue 8 | J0, J1, J2 (DAOs), J3 half: login server side, Server on 5050, client project (done) |
+| Wed 9 - Fri 11 | PL/SQL only (final push Fri 11 by 15:00) |
+| Sat 12 (**from 17:30**) | Login fixes + 3 tests; main window by role; `UserService` + Users screen |
+| Sun 13 | `HouseholdService` (code, sector rule B3, block-delete, members B1/B2) + Households and Members screens |
+| Mon 14 | Assessment + supervisor verification (B4, B6); Locations screen; AuditLog writes |
+| Tue 15 | Programmes + enrolment (B5); J4: OTP through ActiveMQ + Gmail (console fallback) |
+| Wed 16 | J5b budget module: parameters, estimate (B7), expenses, allocation simulator (B8) + JUnit tests |
+| Thu 17 | J6 reports: PDF, Excel, print; J7 polish (FlatLaf) |
+| Fri 18 (**stop 17:30**) | Test every rule, viva rehearsal. **Finished.** |
+| Sat 19 (**from 17:30**) | Buffer only; submit |
 
 **Optional items (only if ahead of schedule):** PL/SQL Electron app (phase 10) and Excel card import (phase 2b); Java priority-first allocation and estimate-vs-actual charts.
