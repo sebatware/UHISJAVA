@@ -174,11 +174,69 @@ Verified 8 Dec after dropping and recreating the 15 (empty) tables: `UNIQUE (hou
 - **7 Dec.** J0 installs and projects; 15 entities; HibernateUtil; one DAO per entity with `countByHousehold` (returns -1 on error).
 - **8 Dec.** Relationships J1-J3 (above). `searchById(int)` everywhere. `HouseholdDao.findLastCodeOfYear` (fixed-width codes make `MAX` safe; errors propagate on purpose). Server side of login: `ServiceException`; `SessionManager`, `PasswordHasher` (jBCrypt, cost 12), `SecurityGuard` (`requireUser`, `requireRole`, `requireSector`); `AuthService` + `AuthServiceImpl` (login / logout / currentUser, hash set to null); `controller.Server` (hostname, bootstrap of 4 roles + first ADMIN, registry 5050, `"auth"`). Client project created with the copied `model` (annotations removed), `service`, `exception`; the first RMI login call reached the server. Bugs met: a missing `!` in the password check (would accept any wrong password); the registry garbage-collected when only a local variable held it (fix: static field); `exec.mainClass` still pointing to the deleted starter class.
 
-### ⚠ RESUME HERE (next Java session, Sat 12 Dec from 17:30)
+- **13 Dec.** OTP by real email (step 3 before step 2), and the main window layout (both below).
 
-1. `Login.java`: password field must be a `JPasswordField` read with `getPassword()` and **not trimmed**; keep the token in `ClientSession`; dialogs for `ServiceException` (the reason) and `RemoteException` / `NotBoundException` (server unreachable). Remove `jbcrypt` from the client pom.
-2. Test: right password, wrong password, server stopped. If the admin password is unknown: `DELETE FROM appusers;` and restart the server (the bootstrap asks again).
-3. Main window by role, then `UserService` (ADMIN creates users, T4) + Users screen, then `HouseholdService` (code generation, sector rule, block-delete, `getWithMembers`) + household screens.
+### OTP by email (13 Dec): what was done and why
+
+| What | Why |
+| --- | --- |
+| `rw.uhis.messaging.EmailSender.sendOtp(to, fullName, code)`: Jakarta Mail (`angus-mail` 2.0.3) to `smtp.gmail.com`, port 587, `mail.smtp.auth` and `mail.smtp.starttls.enable` | SMTP is the protocol for sending mail; STARTTLS encrypts the connection, and Gmail refuses unencrypted logins |
+| Gmail **app password** (16 letters, needs 2-Step Verification), read from `UHISServer28321/server.properties` (`mail.username`, `mail.app.password`) | the real Gmail password is never used; the file is git-ignored and lives **only on the server**, because the client is handed out to users |
+| `OtpManager.issue` sets `DELIVERED` only after `Transport.send` succeeds; on `MessagingException` it sets `NOT_DELIVERED` and prints the code in the server console | the status tells the truth, and the console fallback keeps the demo working without internet |
+| Removed `PENDING.remove(pendingToken)` before the code check in `verify` | it threw the token away after the first try, so the 3 attempts could never happen |
+
+**Problems met:**
+- NetBeans auto-imported `org.hibernate.Session` instead of `jakarta.mail.Session`; an exact import beats `jakarta.mail.*`.
+- No `setRecipients(TO)`.
+- The `starttls` key was missing `.enable`.
+- `server.properties` was in the client project, with the key `mail.password` instead of `mail.app.password`.
+
+**Still to do:** the HTML template with the logo (multipart/related, `cid:logo`), and then ActiveMQ between `issue` and the email (§4).
+
+### Main window `Dashboard` (13 Dec): layout and reasons
+
+The first version used **Free Design** (GroupLayout) everywhere, with fixed pixel gaps. Nothing stretched when the window was maximised, and there was no proper place for the content area. It was rebuilt with **BorderLayout** and **GridLayout**. These are standard Swing layouts that resize by themselves, and they are still edited in the NetBeans Design tab (the `.form` file).
+
+```
+jPanel1 (BorderLayout)
+├── headerPanel    NORTH   BorderLayout: logoLabel (WEST)  |  profilePanel (EAST: nameLabel, roleLabel)
+├── menuPanel      WEST    BorderLayout: menuButtonsPanel (NORTH, GridLayout 0x1) | logoutBtn (SOUTH)
+└── mainArea       CENTER  BorderLayout
+    ├── statsPanel     NORTH   GridLayout 1x4, gap 16: households / members / pending / programmes cards
+    └── contentPanel   CENTER  BorderLayout: the selected screen is shown here
+```
+
+| Decision | Reason |
+| --- | --- |
+| BorderLayout for the frame: header NORTH, menu WEST, main area CENTER | CENTER takes all the space that is left, so the content grows with the window, and the header and menu keep their size |
+| Menu = buttons in a GridLayout(0, 1) at NORTH, Log Out at SOUTH | `0` rows means "as many as needed", so a new button needs no layout work; Log Out always stays at the bottom |
+| Stats = GridLayout(1, 4) | the 4 cards always have the same width, whatever the screen size |
+| Each card = title label NORTH + value label CENTER | `householdsValue`, `membersValue`, ... are filled from the server later |
+| `contentPanel` (BorderLayout, white, thin border) with a placeholder "Choose an item in the menu" | one place where every screen is shown; `showPanel(panel)` = `removeAll()`, `add(panel, CENTER)`, `revalidate()`, `repaint()` |
+| Screens shown in `contentPanel` are **JPanel Forms**, not JFrames | a JFrame is a window and can't be placed inside a panel; a JPanel Form has the same Design tab |
+| A new panel instance on each click, instead of CardLayout | the screen always shows fresh data from the server, and the code stays simple |
+| Meaningful names (`headerPanel`, `menuPanel`, `statsPanel`, `contentPanel`, `usersBtn`) | easier to read and to explain in the viva than `jPanel3` or `jPanel12` |
+| Constructor: `setLocationRelativeTo(null)` then `setExtendedState(MAXIMIZED_BOTH)` | a dashboard is used full screen |
+| Colours: header blue `#105CAF` with white text, menu `#F4F7FC`, cards `#EEF4FB` | the same palette as `Theme` and the login screens |
+
+**Role-based menu (next):** `applyRole()` hides the buttons a role can't use. Hiding is only for the user's comfort; the **server** still checks every remote call with `SecurityGuard.requireRole`, so a modified client gains nothing.
+
+### ⚠ RESUME HERE (Java)
+
+**Next:**
+1. Dashboard: `loadProfile()` and `applyRole()` in the constructor.
+2. Logout calls `auth.logout(token)` on the server, then `ClientSession.clear()`.
+3. `VerifyOtp` opens `Dashboard` after a correct code.
+4. Step 3: `UsersPanel` (a JPanel Form made from `CreatingUsers`) shown with `showPanel`.
+
+Then: the HTML email template, ActiveMQ, `UserService`, and the household screens.
+
+**Older notes.** Done 9-10 Dec: logo (`icons/urugo_login.png`, `urugo_icon_*.png`), `Theme` (white Nimbus, blue #105CAF, Segoe UI), `UHISHome` -> `LoadingDialog` (SwingWorker checks the RMI server) -> `LoginToUHIS` -> `VerifyOtp` (JFrame). **OTP step 1 works** (CONSOLE delivery): `OtpManager.issue` (SecureRandom 6 digits, BCrypt hash, 5 min, pending token, code never returned to the client) and `verify` (3 attempts, expiry, used); `AuthService.verifyOtp` returns the session token.
+
+1. Polish `OtpManager`: remove the pending token and say "Please log in again" in the 3 dead-code checks; `channel = "EMAIL"`.
+2. OTP step 2: ActiveMQ 6.4.0 (`C:ctivemq`), queue `uhis.otp`: `OtpProducer` (in `issue`) + `OtpConsumer` (MessageListener) with `otp.delivery=CONSOLE|EMAIL` in `server.properties` (git-ignored).
+3. OTP step 3: Gmail SMTP with Jakarta Mail (angus-mail), app password in `server.properties`; consumer sets DELIVERED / NOT_DELIVERED.
+4. Then: main window by role, `UserService` + Users screen, `HouseholdService` + household screens.
 
 ---
 
