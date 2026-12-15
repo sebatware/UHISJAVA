@@ -221,6 +221,25 @@ jPanel1 (BorderLayout)
 
 **Role-based menu (next):** `applyRole()` hides the buttons a role can't use. Hiding is only for the user's comfort; the **server** still checks every remote call with `SecurityGuard.requireRole`, so a modified client gains nothing.
 
+### `VerifyOtp` screen (15 Dec): layout and reasons
+
+The first version was in Free Design with fixed positions, a "Message.." placeholder and no way back. It was rebuilt with the same BorderLayout and GridLayout approach as the Dashboard, so the code can be edited in the Design tab:
+
+```
+jPanel1 (BorderLayout, white, padding 28/40)
+├── topPanel      NORTH   logoLabel | titleLabel "Verify it's you" | messageLabel (masked email, from the server)
+├── codePanel     CENTER  codeHintLabel | otpTxt (big, centred) | expiryLabel "Works once, expires in 5 minutes"
+└── buttonsPanel  SOUTH   GridLayout(2,1): verifyBtn (blue) | backBtn "Back to login" (link style)
+```
+
+| Decision | Reason |
+| --- | --- |
+| Big centred code field (Segoe UI 26) on a light-blue background | the one thing the user must do on this screen is obvious |
+| Enter in the field = VERIFY (`otpTxtActionPerformed` calls `verifyBtn.doClick()`) | keyboard users don't need the mouse; one code path for both |
+| "Back to login" link | a user who typed the wrong account isn't stuck (the pending OTP simply expires) |
+| Window not resizable, sized by `pack()` | a small dialog-like screen has no reason to stretch |
+| Masked address in two centred lines (HTML in the JLabel) | the user sees *which* mailbox to check, but never the full address |
+
 ### ⚠ RESUME HERE (Java)
 
 **Next:**
